@@ -1,0 +1,221 @@
+# Knob rebuild guide
+
+Waveshare ESP32-S3-Knob-Touch-LCD-1.8 running MicroPython + LVGL, built with
+[lvgl_micropython](https://github.com/lvgl-micropython/lvgl_micropython) on a Raspberry Pi 5.
+
+Items marked **CONFIRM** are values I could not verify from the working setup. Check them
+against your machine once, then replace the marker with the real value.
+
+---
+
+## 0. The board
+
+| Part | Detail |
+|---|---|
+| MCU | ESP32-S3 (QFN56, rev v0.2), 16 MB flash (`flash_id` reports 16MB), 8 MB octal PSRAM |
+| Display | ST77916, 360x360, **QSPI**: CS=14, CLK=13, D0..D3=15,16,17,18, RST=21, backlight=47 (active high, PWM works) |
+| Touch | CST816S on I2C: SDA=11, SCL=12, address 0x15 |
+| Knob | Two-way pulse switch, **not** quadrature: GPIO8 = clockwise click, GPIO7 = anticlockwise click, no push switch |
+
+---
+
+## 1. One-time host setup
+
+Tools that worked: git, Python 3.13.5, cmake 3.31.6, ninja 1.12.1.
+
+```bash
+sudo apt install git python3 cmake ninja-build pipx wget
+pipx ensurepath
+pipx install mpremote
+
+# serial access without sudo (log out and back in afterwards)
+sudo usermod -aG dialout $USER
+```
+
+---
+
+## 2. Get the source
+
+```bash
+mkdir -p ~/knob-dev && cd ~/knob-dev
+git clone --recurse-submodules https://github.com/lvgl-micropython/lvgl_micropython
+cd lvgl_micropython
+git submodule update --init --recursive
+```
+
+Upstream moves, so pin what works:
+
+```bash
+git rev-parse HEAD        # record the output below
+# Known-good commit: CONFIRM  ________________________________
+# git checkout <that commit> && git submodule update --init --recursive
+```
+
+Submodule versions in the working build (`git submodule status`):
+
+```
+ 6ad390fc5093bcbf785b7ad103484501d11d8c2a lib/SDL (release-2.26.0-4202-g6ad390fc5)
+ fcae32885b0296b32044cb99ecbdc50d98dddb83 lib/esp-idf (v5.5.1)
+ c016f72d4c125098287be5e83c0f1abed4706ee5 lib/lvgl (v9.3.0-556-gc016f72d4)
+ 78ff170de9e32c79db6e64d3e33d2bd60002bdcd lib/micropython (v1.27.0)
+ 3cf6bf5eb16f5eadd4a058e41596145c407a79ad lib/pycparser (release_v2.21)
+```
+
+The build uses its **own** ESP-IDF (`lib/esp-idf`, v5.5.1), not a system install.
+
+---
+
+## 3. Build
+
+Rules learned the hard way:
+
+- **Never run `make.py` with sudo.** It leaves root-owned files in the build directory and the next build fails with `Permission denied`. If that happens: `sudo chown -R $USER:$USER . && rm -rf build lib/micropython/ports/esp32/build-*`.
+- **`clean` is its own command**, not a modifier. Run it separately.
+- Build from a fresh terminal with no ESP-IDF activated (CONFIRM this matches how your working build was run):
+
+```bash
+unset IDF_PATH IDF_TOOLS_PATH IDF_PYTHON_ENV_PATH
+cd ~/knob-dev/lvgl_micropython
+python3 make.py esp32 clean          # only after a failed build or a config change
+```
+
+```bash
+python3 make.py esp32 \
+  --enable-uart-repl=y --enable-cdc-repl=y --enable-jtag-repl=n \
+  --uart-repl-bitrate=115200 \
+  --flash-size=16 \
+  BOARD=ESP32_GENERIC_S3 BOARD_VARIANT=SPIRAM_OCT \
+  DISPLAY=st77916 INDEV=cst816s 2>&1 | tee build.log
+```
+
+> **CONFIRM flash size.** The chip reports 16 MB, so `--flash-size=16` is the right value.
+> If your working build used `--flash-size=8`, keep 8 here and in step 4 (`--flash_size 8MB`).
+
+The build prints the path of the finished image at the end, for example:
+
+```
+build/lvgl_micropy_ESP32_GENERIC_S3-SPIRAM_OCT-16.bin     # CONFIRM exact name
+```
+
+Save a copy of the image you flash (add the date), so you can re-flash without rebuilding.
+
+---
+
+## 4. Flash
+
+The ESP32-S3 uses native USB, so the port can vanish and reappear on reset. If the board
+isn't detected: hold BOOT, tap RESET, release BOOT, then retry.
+
+```bash
+ls /dev/ttyACM*
+python3 -m esptool --chip esp32s3 -p /dev/ttyACM0 -b 460800 \
+  --before default_reset --after hard_reset write_flash \
+  --flash_mode dio --flash_size 16MB --flash_freq 80m \
+  --erase-all 0x0 build/lvgl_micropy_ESP32_GENERIC_S3-SPIRAM_OCT-16.bin   # CONFIRM name
+```
+
+`--erase-all` wipes the whole flash **including the filesystem**. Everything in step 5 must
+be copied back afterwards.
+
+---
+
+## 5. Copy the application files
+
+The files live in one folder. Put them in your project git repo and point `KNOB_FILES` at it.
+
+```bash
+KNOB_FILES=~/knob-dev/lvgl_micropython/claude     # change to your project repo path
+```
+
+| File in `$KNOB_FILES` | Goes to the board as | What it is |
+|---|---|---|
+| `_st77916_init.py` | `/_st77916_init.py` | The knob's panel init table (from Waveshare's demo). **Must be on the filesystem** - the built-in one is for a different panel tuning and leaves the screen black. |
+| `myBoot.py` | `/myBoot.py` | Navigation and app launcher |
+| `sliders_demo.py` | `/apps/sliders_demo.py` | Demo app |
+| `c11.py` | `/main.py` | Hardware layer; runs at boot and hands off to myBoot |
+
+After a reflash, wait for the port (`ls /dev/ttyACM*`), then copy. `main.py` goes **last**, so a half-copied board doesn't boot into errors:
+
+```bash
+cd "$KNOB_FILES"
+mpremote connect /dev/ttyACM0 fs cp _st77916_init.py :_st77916_init.py
+mpremote connect /dev/ttyACM0 fs cp myBoot.py :myBoot.py
+mpremote connect /dev/ttyACM0 fs mkdir :apps
+mpremote connect /dev/ttyACM0 fs cp sliders_demo.py :apps/sliders_demo.py
+mpremote connect /dev/ttyACM0 fs cp c11.py :main.py
+```
+
+Unplug and replug the board to boot it.
+
+---
+
+## 6. Verify
+
+Open the console: `mpremote connect /dev/ttyACM0 repl` (Ctrl-] to exit). A good boot prints:
+
+```
+knob init
+init done
+Chip ID: 0xb6
+Touch version: 0
+Proj ID: 0x40
+FW Version: 0x3
+lvgl running, free mem: 80xxxxx
+```
+
+The screen shows "Where are you?" with Living room, Bedroom and Tesla. Tapping Living room, then
+Sliders demo, then turning the knob moves the selected slider.
+
+---
+
+## 7. Back up what is on the board before any reflash
+
+```bash
+mkdir -p ~/knob-dev/backup && cd ~/knob-dev/backup
+mpremote connect /dev/ttyACM0 fs cp :main.py main.py
+mpremote connect /dev/ttyACM0 fs cp :myBoot.py myBoot.py
+mpremote connect /dev/ttyACM0 fs cp :_st77916_init.py _st77916_init.py
+mpremote connect /dev/ttyACM0 fs cp -r :apps .
+```
+
+Do this once now. The `_st77916_init.py` on the board is the file known to work; keep it as the reference.
+(`cp -r` needs a recent mpremote; if it errors, copy `apps/sliders_demo.py` and any other app files one by one.)
+
+---
+
+## 8. Why the code looks the way it does
+
+Each of these cost real time to find. If you simplify any of them the screen breaks.
+
+1. **Manual panel reset (GPIO21), then `reset_pin=None`.** The driver's own reset handling left the panel dead; after a manual low pulse it came alive.
+2. **Init table on the filesystem.** The knob needs Waveshare's init values; the repo's built-in table is tuned for another panel.
+3. **Half-height PSRAM+DMA buffers (360 x 180 x 2).** A full-frame buffer fails with `OSError: 257` (out of memory in the SPI driver) on ESP-IDF 5.5.1.
+4. **`ST77916` subclass with a fixed name.** The base driver builds the init-module name from the class name, so the subclass must stay `ST77916`. It also corrects the QSPI framing: the base class sends the per-flush window commands and the pixel write without the QSPI opcodes (`0x02` for commands, `0x32` for color), which gives black or snow. The override returns `0x32002C00` for the write.
+5. **Silent `_flush_cb` override.** Same logic as the base class without its debug `print()` on every flush.
+6. **`color_byte_order=BYTE_ORDER_BGR` and `rgb565_byte_swap=True`.** Matches this panel (verified on screen).
+7. **Bus clock 80 MHz** worked with no glitches in testing; Waveshare's own demo uses 40 MHz. If you ever see snow or flicker, lower `LCD_FREQ` in `main.py`.
+8. **Knob polled every 10 ms with a two-sample debounce.** It sees brief 1 ms blips on GPIO8 when GPIO7 releases; real clicks last 25 ms or more.
+
+---
+
+## 9. Troubleshooting
+
+| Symptom | Cause / fix |
+|---|---|
+| `OSError: [Errno 5] Input/output error` from mpremote | The board dropped off USB (reset or crash). Wait a few seconds, check `ls /dev/ttyACM*`, retry. |
+| Strange errors on the next `mpremote run` after a traceback | Leftover state from the crash. **Unplug and replug the board** (sometimes twice). |
+| `mpremote: command not found` | `pipx ensurepath`, then open a new terminal. |
+| Permission denied on `/dev/ttyACM0` | `sudo usermod -aG dialout $USER`, log out and back in. Do not use sudo with mpremote. |
+| Black screen, backlight on | Init table missing or wrong: check `/_st77916_init.py` exists on the board (`mpremote connect /dev/ttyACM0 fs ls`). |
+| Black screen, no backlight | The script crashed before the display setup. Replug the board, then run `mpremote connect /dev/ttyACM0 run "$KNOB_FILES/c11.py"` from your computer to see the traceback. |
+| `ImportError: no module named '_knobdisplay_init'` | The display subclass was renamed. It must be called `ST77916`. |
+| Board misbehaves at boot after an edit | `mpremote connect /dev/ttyACM0 fs rm :main.py`, replug, fix the file, copy it again. |
+| Build: `Permission denied` on `CMakeCache.txt` | A build was run with sudo. See the fix in step 3. |
+
+---
+
+## 10. Not covered yet
+
+Wi-Fi, config download from git, and the recovery wipe are still to be built. When they exist,
+add here: where `secrets.json` lives and what goes in it, the two repo URLs, and how to
+re-provision a wiped board.

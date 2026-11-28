@@ -1,0 +1,116 @@
+# ST77916 init sequence for the Waveshare ESP32-S3-Knob-Touch-LCD-1.8 (360x360).
+# Register values come from Waveshare's ESP32-S3-Knob-Touch-LCD-1.8 demo code.
+# Same init(self) interface as the stock lvgl_micropython driver.
+
+from micropython import const
+import time
+import lvgl as lv  # NOQA
+
+_INVON = const(0x21)
+_SLPOUT = const(0x11)
+_DISPON = const(0x29)
+_MADCTL = const(0x36)
+_COLMOD = const(0x3A)
+
+
+def init(self):
+    buf = bytearray(14)
+    mv = memoryview(buf)
+
+    def w(cmd, *data):
+        n = len(data)
+        buf[:n] = bytes(data)
+        self.set_params(cmd, mv[:n])
+
+    def run(start, data):
+        # one data byte to each of consecutive command numbers
+        for i in range(len(data)):
+            w(start + i, data[i])
+
+    w(0xF0, 0x28)
+    w(0xF2, 0x28)
+    w(0x73, 0xF0)
+    w(0x7C, 0xD1)
+    w(0x83, 0xE0)
+    w(0x84, 0x61)
+    w(0xF2, 0x82)
+    w(0xF0, 0x00)
+    w(0xF0, 0x01)
+    w(0xF1, 0x01)
+    w(0xB0, 0x56)
+    w(0xB1, 0x4D)
+    w(0xB2, 0x24)
+    w(0xB4, 0x87)
+    w(0xB5, 0x44)
+    w(0xB6, 0x8B)
+    w(0xB7, 0x40)
+    w(0xB8, 0x86)
+    w(0xBA, 0x00)
+    w(0xBB, 0x08)
+    w(0xBC, 0x08)
+    w(0xBD, 0x00)
+    w(0xC0, 0x80)
+    w(0xC1, 0x10)
+    w(0xC2, 0x37)
+    w(0xC3, 0x80)
+    w(0xC4, 0x10)
+    w(0xC5, 0x37)
+    w(0xC6, 0xA9)
+    w(0xC7, 0x41)
+    w(0xC8, 0x01)
+    w(0xC9, 0xA9)
+    w(0xCA, 0x41)
+    w(0xCB, 0x01)
+    w(0xD0, 0x91)
+    w(0xD1, 0x68)
+    w(0xD2, 0x68)
+    w(0xF5, 0x00, 0xA5)
+    w(0xDD, 0x4F)
+    w(0xDE, 0x4F)
+    w(0xF1, 0x10)
+    w(0xF0, 0x00)
+    w(0xF0, 0x02)
+    w(0xE0, 0xF0, 0x0A, 0x10, 0x09, 0x09, 0x36, 0x35, 0x33,
+       0x4A, 0x29, 0x15, 0x15, 0x2E, 0x34)
+    w(0xE1, 0xF0, 0x0A, 0x0F, 0x08, 0x08, 0x05, 0x34, 0x33,
+       0x4A, 0x39, 0x15, 0x15, 0x2D, 0x33)
+    w(0xF0, 0x10)
+    w(0xF3, 0x10)
+
+    # 0xE0..0xEF, one byte each
+    run(0xE0, b'\x07\x00\x00\x00\xe0\x06\x21\x01\x05\x02\xda\x00\x00\x0f\x00\x00')
+    # 0xF8..0xFF
+    run(0xF8, bytes(8))
+    # 0x60..0x6B
+    run(0x60, b'\x40\x04\x00\x42\xd9\x00\x00\x00\x00\x00\x00\x00')
+    # 0x70..0x7B
+    run(0x70, b'\x40\x03\x00\x42\xd8\x00\x00\x00\x00\x00\x00\x00')
+    # 0x80..0xBF
+    run(0x80, b'\x48\x00\x06\x02\xd6\x04\x00\x00\x48\x00\x08\x02\xd8\x04\x00\x00')
+    run(0x90, b'\x48\x00\x0a\x02\xda\x04\x00\x00\x48\x00\x0c\x02\xdc\x04\x00\x00')
+    run(0xA0, b'\x48\x00\x05\x02\xd5\x04\x00\x00\x48\x00\x07\x02\xd7\x04\x00\x00')
+    run(0xB0, b'\x48\x00\x09\x02\xd9\x04\x00\x00\x48\x00\x0b\x02\xdb\x04\x00\x00')
+    # 0xC0..0xC9 and 0xD0..0xD9
+    run(0xC0, b'\x10\x47\x56\x65\x74\x88\x99\x01\xbb\xaa')
+    run(0xD0, b'\x10\x47\x56\x65\x74\x88\x99\x01\xbb\xaa')
+
+    w(0xF3, 0x01)
+    w(0xF0, 0x00)
+
+    color_size = lv.color_format_get_size(self._color_space)
+    if color_size == 2:
+        pixel_format = 0x55
+    elif color_size == 3:
+        pixel_format = 0x66
+    else:
+        raise RuntimeError(
+            'IC only supports lv.COLOR_FORMAT.RGB565 or lv.COLOR_FORMAT.RGB888'
+        )
+
+    w(_COLMOD, pixel_format)
+    self.set_params(_INVON)
+    w(_SLPOUT, 0x00)
+    time.sleep_ms(120)  # NOQA
+    w(_DISPON, 0x00)
+    w(_MADCTL, 0x00)
+    print("knob init")
