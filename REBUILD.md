@@ -48,10 +48,11 @@ Upstream moves, so pin what works:
 ```bash
 git rev-parse HEAD        # record the output below
 # Known-good commit: CONFIRM  ________________________________
-# git checkout <that commit> && git submodule update --init --recursive
+git checkout d2d26467fa4cb9e99e569d899709043d086f7a6f && git submodule update --init --recursive
 ```
 
 Submodule versions in the working build (`git submodule status`):
+ 
 
 ```
  6ad390fc5093bcbf785b7ad103484501d11d8c2a lib/SDL (release-2.26.0-4202-g6ad390fc5)
