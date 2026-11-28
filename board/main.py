@@ -1,5 +1,7 @@
 import sys
 import gc
+import array
+import micropython
 import lcd_bus
 import lvgl as lv
 import st77916
@@ -121,6 +123,39 @@ indev = cst816s.CST816S(touch_dev)
 knob_cw = machine.Pin(CW_PIN, machine.Pin.IN, machine.Pin.PULL_UP)
 knob_ccw = machine.Pin(CCW_PIN, machine.Pin.IN, machine.Pin.PULL_UP)
 
+# Each click is a low pulse on one pin. Hard interrupts time the pulse on both edges
+# so no click is missed, however fast the knob turns. Pulses shorter than
+# MIN_PULSE_US are electrical blips (seen on GPIO8 when GPIO7 releases) and ignored.
+# Tuning: clicks lost when whipping fast -> lower it; ghost clicks -> raise it.
+MIN_PULSE_US = 3000
+
+micropython.alloc_emergency_exception_buf(100)
+_count = array.array("i", [0, 0])    # accepted clicks: [clockwise, anticlockwise]
+_fall = array.array("i", [0, 0])     # time of the last falling edge (us)
+_armed = array.array("i", [0, 0])    # 1 while a pulse is in progress
+
+
+def _make_isr(idx):
+    def isr(pin):
+        now = time.ticks_us()
+        if pin.value() == 0:
+            _fall[idx] = now
+            _armed[idx] = 1
+        else:
+            if _armed[idx] and time.ticks_diff(now, _fall[idx]) >= MIN_PULSE_US:
+                _count[idx] += 1
+            _armed[idx] = 0
+    return isr
+
+
+_both_edges = machine.Pin.IRQ_FALLING | machine.Pin.IRQ_RISING
+for _idx, _pin in ((0, knob_cw), (1, knob_ccw)):
+    try:
+        _pin.irq(trigger=_both_edges, handler=_make_isr(_idx), hard=True)
+    except TypeError:       # port without hard IRQs: fall back to scheduled handlers
+        print("knob: hard IRQ unavailable, using soft IRQ")
+        _pin.irq(trigger=_both_edges, handler=_make_isr(_idx))
+
 
 class Hw:
     """What every app gets. Apps draw into hw.root and register a knob handler."""
@@ -129,7 +164,8 @@ class Hw:
         self.display = display
         self.screen = screen
         self.root = root            # 360x360 container that apps draw into
-        self._knob_handler = None   # called with +1 / -1 per knob click
+        self._knob_handler = None   # called with the signed click count since the last tick (usually +1 / -1)
+        self._ticks = []            # functions called every 10 ms (see add_tick)
 
     def set_backlight(self, percent):
         backlight.duty_u16(int(65535 * percent / 100))
@@ -148,6 +184,23 @@ class Hw:
         if handler is not None:
             handler(delta)
 
+    def add_tick(self, fn):
+        """Call fn() every 10 ms from the main LVGL timer (not inside any app
+        callback), so work like USB HID key releases can complete between calls."""
+        if fn not in self._ticks:
+            self._ticks.append(fn)
+
+    def remove_tick(self, fn):
+        if fn in self._ticks:
+            self._ticks.remove(fn)
+
+    def tick(self):
+        for fn in tuple(self._ticks):
+            try:
+                fn()
+            except Exception as e:
+                sys.print_exception(e)
+
 
 # --- Root container that apps draw into ---
 scr = lv.screen_active()
@@ -163,28 +216,22 @@ root.set_style_radius(0, 0)
 
 hw = Hw(display, scr, root)
 
-# Click detection, polled every 10 ms from an LVGL timer (keeps LVGL calls out of
-# interrupt context). A click counts when a pin reads low on two consecutive
-# samples, which rejects the ~1 ms blips seen on GPIO8; it re-arms once the pin
-# goes high again.
-knob = {"cw_low": 0, "ccw_low": 0, "cw_armed": True, "ccw_armed": True}
-
-
+# Every 10 ms (from the LVGL timer, so app code runs in LVGL's context): take the
+# clicks the interrupts counted since the last tick and hand the net count to the app.
 def poll_knob(timer):
-    for name, pin, delta in (("cw", knob_cw, 1), ("ccw", knob_ccw, -1)):
-        low_key = name + "_low"
-        armed_key = name + "_armed"
-        if pin.value() == 0:
-            knob[low_key] += 1
-            if knob[low_key] >= 2 and knob[armed_key]:
-                knob[armed_key] = False
-                try:
-                    hw.knob(delta)
-                except Exception as e:      # a buggy app must not kill the loop
-                    sys.print_exception(e)
-        else:
-            knob[low_key] = 0
-            knob[armed_key] = True
+    irq_state = machine.disable_irq()
+    cw = _count[0]
+    ccw = _count[1]
+    _count[0] = 0
+    _count[1] = 0
+    machine.enable_irq(irq_state)
+    delta = cw - ccw
+    if delta:
+        try:
+            hw.knob(delta)
+        except Exception as e:      # a buggy app must not kill the loop
+            sys.print_exception(e)
+    hw.tick()
 
 
 knob_timer = lv.timer_create(poll_knob, 10, None)   # keep a reference

@@ -48,11 +48,10 @@ Upstream moves, so pin what works:
 ```bash
 git rev-parse HEAD        # record the output below
 # Known-good commit: CONFIRM  ________________________________
-git checkout d2d26467fa4cb9e99e569d899709043d086f7a6f && git submodule update --init --recursive
+# git checkout <that commit> && git submodule update --init --recursive
 ```
 
 Submodule versions in the working build (`git submodule status`):
- 
 
 ```
  6ad390fc5093bcbf785b7ad103484501d11d8c2a lib/SDL (release-2.26.0-4202-g6ad390fc5)
@@ -122,31 +121,26 @@ be copied back afterwards.
 
 ## 5. Copy the application files
 
-The files live in one folder. Put them in your project git repo and point `KNOB_FILES` at it.
+Everything the board runs lives in `board/` in this repo:
 
-```bash
-KNOB_FILES=~/knob-dev/lvgl_micropython/claude     # change to your project repo path
-```
-
-| File in `$KNOB_FILES` | Goes to the board as | What it is |
+| File in `board/` | On the board as | What it is |
 |---|---|---|
-| `_st77916_init.py` | `/_st77916_init.py` | The knob's panel init table (from Waveshare's demo). **Must be on the filesystem** - the built-in one is for a different panel tuning and leaves the screen black. |
+| `_st77916_init.py` | `/_st77916_init.py` | The knob's panel init table (from Waveshare's demo). **Must be on the filesystem** - the built-in one is for a different panel tuning and leaves the screen black. Keep the known-good copy from your board backup (step 7) here. |
+| `main.py` | `/main.py` | Hardware layer (display, touch, knob); hands off to myBoot |
 | `myBoot.py` | `/myBoot.py` | Navigation and app launcher |
-| `sliders_demo.py` | `/apps/sliders_demo.py` | Demo app |
-| `c11.py` | `/main.py` | Hardware layer; runs at boot and hands off to myBoot |
+| `hid.py` | `/hid.py` | USB HID media keys (used only in PC mode) |
+| `boot.py` | `/boot.py` | At boot, starts HID if the `/as_hid` flag exists |
+| `apps/sliders_demo.py` | `/apps/sliders_demo.py` | Demo app |
+| `apps/pc_volume.py` | `/apps/pc_volume.py` | PC control app (PC mode) |
 
-After a reflash, wait for the port (`ls /dev/ttyACM*`), then copy. `main.py` goes **last**, so a half-copied board doesn't boot into errors:
+After a reflash, wait for the port (`ls /dev/ttyACM*`), then from the repo root:
 
 ```bash
-cd "$KNOB_FILES"
-mpremote connect /dev/ttyACM0 fs cp _st77916_init.py :_st77916_init.py
-mpremote connect /dev/ttyACM0 fs cp myBoot.py :myBoot.py
-mpremote connect /dev/ttyACM0 fs mkdir :apps
-mpremote connect /dev/ttyACM0 fs cp sliders_demo.py :apps/sliders_demo.py
-mpremote connect /dev/ttyACM0 fs cp c11.py :main.py
+./board/deploy.sh                 # or: PORT=/dev/ttyACM1 ./board/deploy.sh
 ```
 
-Unplug and replug the board to boot it.
+The script installs the `usb-device-hid` package (needs internet on your computer), copies
+every file, and copies `boot.py` **last**. Unplug and replug the board to boot it.
 
 ---
 
@@ -208,9 +202,12 @@ Each of these cost real time to find. If you simplify any of them the screen bre
 | `mpremote: command not found` | `pipx ensurepath`, then open a new terminal. |
 | Permission denied on `/dev/ttyACM0` | `sudo usermod -aG dialout $USER`, log out and back in. Do not use sudo with mpremote. |
 | Black screen, backlight on | Init table missing or wrong: check `/_st77916_init.py` exists on the board (`mpremote connect /dev/ttyACM0 fs ls`). |
-| Black screen, no backlight | The script crashed before the display setup. Replug the board, then run `mpremote connect /dev/ttyACM0 run "$KNOB_FILES/c11.py"` from your computer to see the traceback. |
+| Black screen, no backlight | The script crashed before the display setup. Replug the board, then run `mpremote connect /dev/ttyACM0 run board/main.py` from your computer to see the traceback. |
 | `ImportError: no module named '_knobdisplay_init'` | The display subclass was renamed. It must be called `ST77916`. |
 | Board misbehaves at boot after an edit | `mpremote connect /dev/ttyACM0 fs rm :main.py`, replug, fix the file, copy it again. |
+| After "Reboot as HID" the knob comes back in normal mode | HID startup failed and `boot.py` cleaned up on purpose. Read why: `mpremote connect /dev/ttyACM0 fs cat :hid_log.txt`. |
+| Stuck in PC (HID) mode | `mpremote connect /dev/ttyACM0 fs rm :as_hid`, then replug. The serial port stays available in HID mode. |
+| Volume key "sticks" and ramps to max | A key-up report was not delivered. HID key-ups must be sent from a later tick (`hw.add_tick(hid.service)`), never in the same callback as the key-down. |
 | Build: `Permission denied` on `CMakeCache.txt` | A build was run with sudo. See the fix in step 3. |
 
 ---

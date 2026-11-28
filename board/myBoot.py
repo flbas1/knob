@@ -1,14 +1,18 @@
-"""myBoot - navigation + app launcher (step 1: config is hard-coded).
+"""myBoot - navigation + app launcher (step 2: adds PC / HID mode).
 
-Later this file will: read wifi.json, connect, find the host, download the config
-for this location, and fetch app modules into /apps as needed.
+Config is still hard-coded; later it comes from the host / git.
 
 App contract (a module in /apps):
     start(hw, cfg)   build the UI inside hw.root, register hw.set_knob_handler(fn)
     stop(hw)         optional: stop timers / release anything the app created
+
+Config entries with "action" instead of "app" run a built-in action:
+    "reboot_hid"     set the /as_hid flag and reset; boot.py then starts USB HID
 """
+import os
 import sys
 import gc
+import machine
 import lvgl as lv
 
 if "/apps" not in sys.path:
@@ -18,7 +22,9 @@ WHITE = lv.color_hex(0xFFFFFF)
 ACCENT = lv.color_hex(0x00A0FF)
 ROW = lv.color_hex(0x1E2A36)
 
-# Step 1: hard-coded. Later: downloaded from the host for the current network.
+HID_FLAG = "/as_hid"
+
+# Step 2: hard-coded. Later: downloaded from the host for the current network.
 CONFIG = {
     "areas": [
         {"name": "Living room", "apps": [
@@ -27,11 +33,14 @@ CONFIG = {
         {"name": "Bedroom", "apps": [
             {"label": "Sliders demo", "app": "sliders_demo", "cfg": {"title": "Bedroom"}},
         ]},
+        {"name": "PC (USB)", "apps": [
+            {"label": "Reboot as HID", "action": "reboot_hid"},
+        ]},
         {"name": "Tesla", "apps": []},
     ]
 }
 
-state = {"mod": None, "name": None}
+state = {"mod": None, "name": None, "timer": None}
 
 
 def _label(parent, text, dy, color=WHITE):
@@ -101,6 +110,33 @@ def _show_list(hw, title, items, on_pick, back=None):
         _add_tab(root, "Back", back)
 
 
+def _reset_soon(hw, message):
+    """Show a message, then reset after 1.5 s (gives LVGL time to draw it)."""
+    root = hw.reset_root()
+    _label(root, message, 0)
+    state["timer"] = lv.timer_create(lambda t: machine.reset(), 1500, None)
+
+
+def _reboot_as_hid(hw):
+    try:
+        with open(HID_FLAG, "w") as f:
+            f.write("1")
+    except Exception as e:
+        sys.print_exception(e)
+        root = hw.reset_root()
+        _label(root, "Could not set flag", 0)
+        return
+    _reset_soon(hw, "Rebooting as USB HID...")
+
+
+def _exit_hid(hw):
+    try:
+        os.remove(HID_FLAG)
+    except OSError:
+        pass
+    _reset_soon(hw, "Leaving PC mode...")
+
+
 def run(hw):
     def show_areas(_=None):
         _stop_app(hw)
@@ -108,12 +144,22 @@ def run(hw):
         _show_list(hw, "Where are you?", [a["name"] for a in areas],
                    lambda i: show_apps(areas[i]))
 
+    def pick(apps, i):
+        entry = apps[i]
+        action = entry.get("action")
+        if action == "reboot_hid":
+            _reboot_as_hid(hw)
+        else:
+            launch(entry)
+
     def show_apps(area):
         apps = area["apps"]
         _show_list(hw, area["name"], [a["label"] for a in apps],
-                   lambda i: launch(apps[i]), back=show_areas)
+                   lambda i: pick(apps, i), back=show_areas)
 
-    def launch(entry):
+    def launch(entry, tab_text="Menu", tab_cb=None):
+        if tab_cb is None:
+            tab_cb = show_areas
         _stop_app(hw)
         root = hw.reset_root()
         name = entry["app"]
@@ -128,6 +174,16 @@ def run(hw):
             root = hw.reset_root()
             _label(root, "App error", -40, ACCENT)
             _label(root, str(e)[:28], 0)
-        _add_tab(root, "Menu", show_areas)   # created last, so it sits on top
+        _add_tab(root, tab_text, tab_cb)   # created last, so it sits on top
 
-    show_areas()
+    # Booted as a USB HID device (boot.py saw /as_hid)? Go straight to PC control.
+    try:
+        import hid
+        in_hid = hid.active
+    except ImportError:
+        in_hid = False
+
+    if in_hid:
+        launch({"app": "pc_volume", "cfg": {}}, "Exit", lambda _=None: _exit_hid(hw))
+    else:
+        show_areas()

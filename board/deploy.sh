@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Copy the board/ files to the knob.
+#   ./board/deploy.sh                  (from the repo root)
+#   PORT=/dev/ttyACM1 ./board/deploy.sh
+# boot.py goes last, so a half-copied board never boots into a half-installed state.
+set -e
+PORT="${PORT:-/dev/ttyACM0}"
+cd "$(dirname "$0")"
+MP="mpremote connect $PORT"
+
+[ -f _st77916_init.py ] || { echo "missing board/_st77916_init.py (copy the known-good one from the board backup)"; exit 1; }
+
+$MP mip install usb-device-hid || echo "WARNING: mip install failed - HID mode will not work until usb-device-hid is installed"
+$MP fs mkdir :apps 2>/dev/null || true
+$MP fs cp _st77916_init.py :_st77916_init.py
+$MP fs cp hid.py :hid.py
+$MP fs cp myBoot.py :myBoot.py
+$MP fs cp apps/sliders_demo.py :apps/sliders_demo.py
+$MP fs cp apps/pc_volume.py :apps/pc_volume.py
+$MP fs cp main.py :main.py
+$MP fs cp boot.py :boot.py
+echo "done - unplug and replug the knob"
