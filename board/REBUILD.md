@@ -129,9 +129,15 @@ Everything the board runs lives in `board/` in this repo:
 | `main.py` | `/main.py` | Hardware layer (display, touch, knob); hands off to myBoot |
 | `myBoot.py` | `/myBoot.py` | Navigation and app launcher |
 | `hid.py` | `/hid.py` | USB HID media keys (used only in PC mode) |
+| `wifi.py` | `/wifi.py` | Wi-Fi scan and connect |
+| `creds.py` | `/creds.py` | Looks up secrets; replaces `"$name"` values in the config |
+| `ma.py` | `/ma.py` | Music Assistant client (worker thread, HTTP `/api`) |
+| `secrets.json` (**not in git**) | `/secrets.json` | Your Wi-Fi networks. Create it from `secrets.example.json`; `deploy.sh` copies it if present. |
 | `boot.py` | `/boot.py` | At boot, starts HID if the `/as_hid` flag exists |
 | `apps/sliders_demo.py` | `/apps/sliders_demo.py` | Demo app |
 | `apps/pc_volume.py` | `/apps/pc_volume.py` | PC control app (PC mode) |
+| `apps/media.py` | `/apps/media.py` | Music Assistant app: volume ring, now playing, speaker groups |
+| `config.json` (**keep out of the public repo**) | `/config.json` | Areas and apps. Create it from `config.example.json`; without it the built-in default is used. Later this comes from the private config repo. |
 
 After a reflash, wait for the port (`ls /dev/ttyACM*`), then from the repo root:
 
@@ -189,7 +195,9 @@ Each of these cost real time to find. If you simplify any of them the screen bre
 5. **Silent `_flush_cb` override.** Same logic as the base class without its debug `print()` on every flush.
 6. **`color_byte_order=BYTE_ORDER_BGR` and `rgb565_byte_swap=True`.** Matches this panel (verified on screen).
 7. **Bus clock 80 MHz** worked with no glitches in testing; Waveshare's own demo uses 40 MHz. If you ever see snow or flicker, lower `LCD_FREQ` in `main.py`.
-8. **Knob polled every 10 ms with a two-sample debounce.** It sees brief 1 ms blips on GPIO8 when GPIO7 releases; real clicks last 25 ms or more.
+8. **Knob read with pin interrupts, not polling.** Sampling from a timer loses fast clicks (pulses shorter than the sampling interval). `main.py` counts pulses in hard IRQs on both edges and ignores pulses shorter than `MIN_PULSE_US` (3 ms), which are blips on GPIO8 when GPIO7 releases. Lower it if fast turns lose clicks; raise it for ghost clicks.
+9. **HID key-up must be sent on a later tick than the key-down.** Sent back to back from one callback, the key-up never reached the host, the key looked held, and the OS auto-repeated it (one click ramped the volume to max). `hid.py` queues presses and `hw.add_tick(hid.service)` sends one report per tick.
+10. **Wi-Fi connect is a state machine on the 10 ms tick** so the UI never freezes; only the scan blocks (a second or two). The ESP32-S3 is 2.4 GHz only: a 5 GHz-only network never appears.
 
 ---
 
@@ -214,6 +222,6 @@ Each of these cost real time to find. If you simplify any of them the screen bre
 
 ## 10. Not covered yet
 
-Wi-Fi, config download from git, and the recovery wipe are still to be built. When they exist,
+Wi-Fi connect (`wifi.py`, `secrets.json`) and the Music Assistant app are built; `tools/ma_probe.py` (run on your computer) lists your Music Assistant players and checks the API. Config download from git and the recovery wipe are still to be built. When they exist,
 add here: where `secrets.json` lives and what goes in it, the two repo URLs, and how to
 re-provision a wiped board.

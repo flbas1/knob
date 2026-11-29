@@ -1,0 +1,40 @@
+{
+  "areas": [
+    {
+      "name": "Living room",
+      "apps": [
+        {
+          "label": "Music",
+          "app": "media",
+          "cfg": {
+            "ma": {"host": "192.168.1.200", "port": 8095, "token": "$ma_token"},
+            "targets": [
+              {"name": "Living room", "player_id": "PLAYER_ID_FROM_PROBE"},
+              {"name": "Whole house", "player_id": "GROUP_ID_FROM_PROBE"}
+            ],
+            "volume_step": 2,
+            "seek_step": 5
+          }
+        },
+        {"label": "Sliders demo", "app": "sliders_demo", "cfg": {"title": "Living room"}}
+      ]
+    },
+    {
+      "name": "Bedroom",
+      "apps": [
+        {
+          "label": "Music",
+          "app": "media",
+          "cfg": {
+            "ma": {"host": "192.168.1.200", "port": 8095, "token": "$ma_token"},
+            "targets": [
+              {"name": "Bedroom", "player_id": "PLAYER_ID_FROM_PROBE"}
+            ]
+          }
+        }
+      ]
+    },
+    {"name": "PC (USB)", "apps": [{"label": "Reboot as HID", "action": "reboot_hid"}]},
+    {"name": "Tesla", "apps": []}
+  ]
+}

@@ -12,8 +12,15 @@ Config entries with "action" instead of "app" run a built-in action:
 import os
 import sys
 import gc
+import json
+import time
 import machine
 import lvgl as lv
+
+try:
+    import wifi
+except ImportError:
+    wifi = None
 
 if "/apps" not in sys.path:
     sys.path.append("/apps")
@@ -21,11 +28,12 @@ if "/apps" not in sys.path:
 WHITE = lv.color_hex(0xFFFFFF)
 ACCENT = lv.color_hex(0x00A0FF)
 ROW = lv.color_hex(0x1E2A36)
+GREY = lv.color_hex(0x8090A0)
 
 HID_FLAG = "/as_hid"
 
-# Step 2: hard-coded. Later: downloaded from the host for the current network.
-CONFIG = {
+# Built-in fallback, used when /config.json is missing or unreadable.
+DEFAULT_CONFIG = {
     "areas": [
         {"name": "Living room", "apps": [
             {"label": "Sliders demo", "app": "sliders_demo", "cfg": {"title": "Living room"}},
@@ -40,7 +48,31 @@ CONFIG = {
     ]
 }
 
-state = {"mod": None, "name": None, "timer": None}
+state = {"mod": None, "name": None, "timer": None, "config": None}
+
+
+def _load_config():
+    """/config.json on the board (later fetched from git), else the built-in default."""
+    try:
+        with open("/config.json") as f:
+            cfg = json.load(f)
+        if isinstance(cfg, dict) and cfg.get("areas"):
+            return cfg
+        print("config: /config.json has no areas, using the built-in default")
+    except (OSError, ValueError) as e:
+        print("config: using the built-in default (%s)" % e)
+    return DEFAULT_CONFIG
+
+
+def _cfg(entry):
+    """An app's cfg with "$name" values replaced from /secrets.json."""
+    cfg = entry.get("cfg", {})
+    try:
+        import creds
+        return creds.resolve(cfg)
+    except ImportError:
+        return cfg
+
 
 
 def _label(parent, text, dy, color=WHITE):
@@ -86,7 +118,7 @@ def _stop_app(hw):
     gc.collect()
 
 
-def _show_list(hw, title, items, on_pick, back=None):
+def _show_list(hw, title, items, on_pick, back=None, footer=None):
     root = hw.reset_root()
     _label(root, title, -125, ACCENT)
     n = len(items)
@@ -106,6 +138,8 @@ def _show_list(hw, title, items, on_pick, back=None):
         row.add_event_cb(_make_cb(on_pick, i), lv.EVENT.CLICKED, None)
     if n == 0:
         _label(root, "Nothing configured yet", 0)
+    if footer:
+        _label(root, footer, 145, GREY)
     if back is not None:
         _add_tab(root, "Back", back)
 
@@ -138,11 +172,15 @@ def _exit_hid(hw):
 
 
 def run(hw):
+    state["config"] = _load_config()
+
     def show_areas(_=None):
         _stop_app(hw)
-        areas = CONFIG["areas"]
+        areas = state["config"]["areas"]
+        net = hw.net
+        footer = ("Wi-Fi: " + net["ssid"]) if net["ok"] else "Offline"
         _show_list(hw, "Where are you?", [a["name"] for a in areas],
-                   lambda i: show_apps(areas[i]))
+                   lambda i: show_apps(areas[i]), footer=footer)
 
     def pick(apps, i):
         entry = apps[i]
@@ -167,7 +205,7 @@ def run(hw):
             mod = __import__(name)
             state["mod"] = mod
             state["name"] = name
-            mod.start(hw, entry.get("cfg", {}))
+            mod.start(hw, _cfg(entry))
         except Exception as e:
             sys.print_exception(e)
             _stop_app(hw)
@@ -175,6 +213,43 @@ def run(hw):
             _label(root, "App error", -40, ACCENT)
             _label(root, str(e)[:28], 0)
         _add_tab(root, tab_text, tab_cb)   # created last, so it sits on top
+
+    def start_wifi():
+        root = hw.reset_root()
+        _label(root, "Wi-Fi", -125, ACCENT)
+        status = _label(root, "", 0)
+        networks, err = wifi.load_networks()
+        conn = None
+        if networks:
+            conn = wifi.Connector(networks, lambda text: status.set_text(text[:40]))
+            conn.start()
+        else:
+            print("wifi:", err)
+            status.set_text(err[:40])
+        info = {"done_at": None}
+
+        def tick():
+            now = time.ticks_ms()
+            if conn is not None and not conn.done:
+                conn.step()
+                return
+            if info["done_at"] is None:
+                info["done_at"] = now       # pause so the result can be read
+                if conn is not None and conn.ok:
+                    hw.net["ok"] = True
+                    hw.net["ssid"] = conn.ssid
+                    hw.net["ip"] = conn.ip
+                return
+            if time.ticks_diff(now, info["done_at"]) >= 1200:
+                hw.remove_tick(tick)
+                show_areas()
+
+        def skip(_=None):
+            hw.remove_tick(tick)
+            show_areas()
+
+        _add_tab(root, "Skip", skip)
+        hw.add_tick(tick)
 
     # Booted as a USB HID device (boot.py saw /as_hid)? Go straight to PC control.
     try:
@@ -185,5 +260,7 @@ def run(hw):
 
     if in_hid:
         launch({"app": "pc_volume", "cfg": {}}, "Exit", lambda _=None: _exit_hid(hw))
-    else:
+    elif wifi is None:
         show_areas()
+    else:
+        start_wifi()

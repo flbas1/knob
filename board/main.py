@@ -166,6 +166,7 @@ class Hw:
         self.root = root            # 360x360 container that apps draw into
         self._knob_handler = None   # called with the signed click count since the last tick (usually +1 / -1)
         self._ticks = []            # functions called every 10 ms (see add_tick)
+        self.net = {"ok": False, "ssid": None, "ip": None}   # set by myBoot after Wi-Fi
 
     def set_backlight(self, percent):
         backlight.duty_u16(int(65535 * percent / 100))
