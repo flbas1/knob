@@ -1,101 +1,65 @@
-"""Minimal Music Assistant client for the knob.
+"""Music Assistant backend for the media app.
 
 Talks to Music Assistant's HTTP API: POST <host>:<port>/api with
-{"command": "...", "args": {...}} and a Bearer token. A worker thread does ALL network
-I/O so the UI never blocks: it polls the target player and its queue every POLL_MS into
-a snapshot dict, and sends queued commands. The UI only reads snapshot() and queues
-commands; it never touches the network.
+{"command": "...", "args": {...}} and a Bearer token. Targets are players or groups
+({"name": ..., "player_id": ..., "volume_cmd": optional override}).
 
-The command names are constants below so they are easy to fix. Check them against your
-server's API docs at http://<ma-host>:8095/api-docs  (tools/ma_probe.py also tests them).
+The command names are constants below, in one place, so they are easy to fix. Check them
+against your server's API docs at http://<ma-host>:8095/api-docs; tools/ma_probe.py tests
+the read commands against your server.
 """
-import json
-import socket
 import time
-import _thread
+import net
+from net import NetError
+from net import NetError as MAError          # old name
 
 CMD_PLAYER_GET = "players/get"
 CMD_ACTIVE_QUEUE = "player_queues/get_active_queue"
 CMD_VOLUME_SET = "players/cmd/volume_set"
+CMD_VOLUME_UP = "players/cmd/volume_up"
+CMD_VOLUME_DOWN = "players/cmd/volume_down"
 CMD_PLAY_PAUSE = "player_queues/play_pause"
 CMD_NEXT = "player_queues/next"
 CMD_PREVIOUS = "player_queues/previous"
 CMD_SEEK = "player_queues/seek"
 
-POLL_MS = 2000
-VOLUME_GAP_MS = 250          # at most one volume command per this long (coalesced)
-HTTP_TIMEOUT_S = 6
-MAX_RESPONSE = 262144
+DEFAULT_PORT = 8095
 
 
-class MAError(Exception):
-    pass
+ART_SIZE = 160       # Music Assistant's image proxy only serves fixed sizes: 80, 160, 256, 512, 1024
 
 
-def _dechunk(body):
-    out = []
-    i = 0
-    while True:
-        j = body.find(b"\r\n", i)
-        if j < 0:
-            break
-        size = int(body[i:j].split(b";")[0].decode(), 16)
-        if size == 0:
-            break
-        out.append(body[j + 2:j + 2 + size])
-        i = j + 2 + size + 2
-    return b"".join(out)
+def is_png(data):
+    return data[:8] == b"\x89PNG\r\n\x1a\n"
 
 
-def _parse(data):
-    sep = data.find(b"\r\n\r\n")
-    if sep < 0:
-        raise MAError("bad HTTP response")
-    head = data[:sep].decode()
-    body = data[sep + 4:]
-    status = int(head.split(" ", 2)[1])
-    if "transfer-encoding: chunked" in head.lower():
-        body = _dechunk(body)
-    if status != 200:
-        raise MAError("HTTP %d %s" % (status, body[:80].decode()))
-    try:
-        return json.loads(body)
-    except ValueError:
-        raise MAError("bad JSON")
+def is_baseline_jpeg(data):
+    """LVGL's JPEG decoder (TJpgDec) reads baseline JPEGs only, not progressive ones."""
+    if data[:2] != b"\xff\xd8":
+        return False
+    i = 2
+    n = len(data)
+    while i + 9 < n:
+        if data[i] != 0xFF:
+            i += 1
+            continue
+        m = data[i + 1]
+        if m == 0xC0 or m == 0xC1:
+            return True
+        if m == 0xC2:
+            return False
+        if m == 0xD8 or m == 0x01 or m == 0xFF or 0xD0 <= m <= 0xD7:
+            i += 1 if m == 0xFF else 2
+            continue
+        i += 2 + ((data[i + 2] << 8) | data[i + 3])
+    return False
 
 
-def request(host, port, token, command, args=None, timeout=HTTP_TIMEOUT_S):
-    """One API call. Returns the decoded JSON result; raises MAError."""
-    body = json.dumps({"command": command, "args": args or {}}).encode()
-    head = (
-        "POST /api HTTP/1.1\r\nHost: %s:%d\r\nAuthorization: Bearer %s\r\n"
-        "Content-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n"
-        % (host, port, token, len(body))
-    ).encode()
-    s = None
-    try:
-        addr = socket.getaddrinfo(host, port)[0][-1]
-        s = socket.socket()
-        s.settimeout(timeout)
-        s.connect(addr)
-        s.sendall(head + body)
-        chunks = []
-        total = 0
-        while True:
-            part = s.recv(1460)
-            if not part:
-                break
-            chunks.append(part)
-            total += len(part)
-            if total > MAX_RESPONSE:
-                raise MAError("response too large")
-        data = b"".join(chunks)
-    except OSError as e:
-        raise MAError("network: %s" % e)
-    finally:
-        if s is not None:
-            s.close()
-    return _parse(data)
+def request(host, port, token, command, args=None):
+    """One API call. Returns the decoded JSON result; raises NetError."""
+    result, _ = net.call_json(host, port, "POST", "/api", token,
+                              {"command": command, "args": args or {}})
+    return result
 
 
 def summarize(player, queue, now):
@@ -104,6 +68,8 @@ def summarize(player, queue, now):
     snap = {"ok": True, "at": now}
     snap["player_name"] = player.get("display_name") or player.get("name")
     snap["state"] = player.get("playback_state") or player.get("state")
+    if player.get("available") is False:
+        snap["state"] = "unavailable"
     snap["volume"] = player.get("volume_level")
     snap["muted"] = player.get("volume_muted")
     qi = queue.get("current_item") or {}
@@ -118,116 +84,108 @@ def summarize(player, queue, now):
     snap["duration"] = qi.get("duration") or mi.get("duration")
     snap["elapsed"] = queue.get("elapsed_time")
     snap["image"] = qi.get("image") or mi.get("image")      # used later for cover art
+    # Players playing from outside MA's queue (AirPlay etc.) describe themselves here
+    cm = player.get("current_media") or {}
+    if not snap["title"] and cm:
+        snap["title"] = cm.get("title")
+        snap["artist"] = snap["artist"] or cm.get("artist") or ""
+        snap["album"] = snap["album"] or cm.get("album") or ""
+        snap["duration"] = snap["duration"] or cm.get("duration")
+        if snap["elapsed"] is None:
+            snap["elapsed"] = cm.get("elapsed_time")
+        if not snap["image"] and cm.get("image_url"):
+            snap["image"] = {"path": cm.get("image_url"), "remotely_accessible": True}
     return snap
 
 
-class Client:
+class Client(net.Worker):
     def __init__(self, host, port, token):
+        super().__init__()
         self.host = host
         self.port = port
         self.token = token
-        self._lock = _thread.allocate_lock()
-        self._running = False
-        self._target = None
-        self._cmds = []
-        self._want_volume = None
-        self._last_vol = 0
-        self._next_poll = 0
-        self.snap = {"ok": False, "error": "Connecting..."}
-        self.last_error = None
+        self._qid = None
+        self._art_prefer = "jpg"
 
-    # ---- called from the UI (never blocks) ----
-    def start(self):
-        self._running = True
-        try:
-            _thread.stack_size(16 * 1024)
-        except Exception:
-            pass
-        _thread.start_new_thread(self._run, ())
+    def target_id(self, target):
+        return target["player_id"]
 
-    def stop(self):
-        self._running = False
-
-    def set_target(self, player_id, volume_cmd=None):
-        with self._lock:
-            self._target = {"player_id": player_id, "volume_cmd": volume_cmd}
-            self._cmds = []
-            self._want_volume = None
-            self._next_poll = 0
-        self.snap = {"ok": False, "error": "Loading...", "pid": player_id}
-
-    def command(self, name, args):
-        with self._lock:
-            self._cmds.append((name, args))
-
-    def set_volume(self, level):
-        with self._lock:
-            self._want_volume = int(level)
-
-    def snapshot(self):
-        return self.snap
-
-    # ---- worker thread ----
-    def _run(self):
-        while self._running:
-            try:
-                self._work()
-            except Exception as e:        # the thread must never die
-                self.last_error = str(e)
-                print("ma worker:", e)
-            time.sleep_ms(40)
+    def set_target(self, target):
+        self._qid = None
+        super().set_target(target)
 
     def _call(self, name, args):
         return request(self.host, self.port, self.token, name, args)
 
-    def _safe_call(self, name, args):
-        try:
-            self._call(name, args)
-        except MAError as e:
-            self.last_error = str(e)
-            print("ma:", name, e)
-
-    def _work(self):
-        now = time.ticks_ms()
-        with self._lock:
-            target = self._target
-            cmds = self._cmds
-            self._cmds = []
-            want = self._want_volume
-            if want is not None and time.ticks_diff(now, self._last_vol) >= VOLUME_GAP_MS:
-                self._want_volume = None
-            else:
-                want = None
-        if target is None:
-            return
-        sent = False
-        for name, args in cmds:
-            self._safe_call(name, args)
-            sent = True
-        if want is not None:
-            self._last_vol = now
-            self._safe_call(target.get("volume_cmd") or CMD_VOLUME_SET,
-                            {"player_id": target["player_id"], "volume_level": want})
-            sent = True
-        if sent:
-            self._next_poll = time.ticks_add(time.ticks_ms(), 400)
-        if time.ticks_diff(time.ticks_ms(), self._next_poll) >= 0:
-            self._poll(target)
-            self._next_poll = time.ticks_add(time.ticks_ms(), POLL_MS)
-
-    def _poll(self, target):
-        pid = target["player_id"]
-        try:
-            player = self._call(CMD_PLAYER_GET, {"player_id": pid})
+    def _children_volume(self, player):
+        """Groups often report no volume: use the average of their members instead."""
+        total = 0
+        count = 0
+        for cid in (player.get("group_childs") or [])[:8]:
             try:
-                queue = self._call(CMD_ACTIVE_QUEUE, {"player_id": pid})
-            except MAError:
-                queue = None            # a player with no queue yet is fine
-            if not isinstance(player, dict):
-                raise MAError("player not found")
-            snap = summarize(player, queue, time.ticks_ms())
-        except MAError as e:
-            snap = {"ok": False, "error": str(e)[:60]}
-        snap["pid"] = pid
-        if self._target is target:      # ignore a result for a target we switched away from
-            self.snap = snap
+                child = self._call(CMD_PLAYER_GET, {"player_id": cid})
+            except NetError:
+                continue
+            v = child.get("volume_level") if isinstance(child, dict) else None
+            if v is not None:
+                total += v
+                count += 1
+        return int(total / count + 0.5) if count else None
+
+    def poll(self, target):
+        pid = target["player_id"]
+        player = self._call(CMD_PLAYER_GET, {"player_id": pid})
+        if not isinstance(player, dict):
+            raise NetError("player not found")
+        try:
+            queue = self._call(CMD_ACTIVE_QUEUE, {"player_id": pid})
+        except NetError:
+            queue = None                # a player with no queue yet is fine
+        snap = summarize(player, queue, time.ticks_ms())
+        if snap["volume"] is None:
+            snap["volume"] = self._children_volume(player)
+        snap["volume_mode"] = "set"
+        snap["can_seek"] = True
+        self._qid = snap["queue_id"]
+        return snap
+
+    def art_key(self, snap):
+        img = snap.get("image")
+        return img.get("proxy_id") if isinstance(img, dict) else None
+
+    def prefer_art(self, fmt):
+        self._art_prefer = fmt
+        self._art_key = None            # fetch the current image again on the next poll
+
+    def fetch_art(self, target, snap):
+        """JPEG first (small), then PNG; or PNG only once the screen asked for it."""
+        proxy_id = snap["image"]["proxy_id"]
+        if self._art_prefer == "png":
+            formats = (("png", is_png),)
+        else:
+            formats = (("jpg", is_baseline_jpeg), ("jpeg", is_baseline_jpeg), ("png", is_png))
+        for fmt, usable in formats:
+            path = "/imageproxy/%s?size=%d&fmt=%s" % (proxy_id, ART_SIZE, fmt)
+            status, headers, body = net.http(self.host, self.port, "GET", path, self.token)
+            if status == 200 and usable(body):
+                return ("png" if fmt == "png" else "jpg"), body
+            print("art: fmt=%s -> HTTP %d, %d bytes, usable=%s" % (
+                fmt, status, len(body), status == 200 and usable(body)))
+        raise NetError("no usable cover art")
+
+    def execute(self, target, name, arg):
+        pid = target["player_id"]
+        qid = self._qid or pid
+        if name == "play_pause":
+            self._call(CMD_PLAY_PAUSE, {"queue_id": qid})
+        elif name == "next":
+            self._call(CMD_NEXT, {"queue_id": qid})
+        elif name == "previous":
+            self._call(CMD_PREVIOUS, {"queue_id": qid})
+        elif name == "seek":
+            self._call(CMD_SEEK, {"queue_id": qid, "position": int(arg)})
+        elif name == "volume_set":
+            self._call(target.get("volume_cmd") or CMD_VOLUME_SET,
+                       {"player_id": pid, "volume_level": arg})
+        elif name == "volume_step":
+            self._call(CMD_VOLUME_UP if arg > 0 else CMD_VOLUME_DOWN, {"player_id": pid})

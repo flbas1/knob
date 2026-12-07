@@ -48,19 +48,32 @@ DEFAULT_CONFIG = {
     ]
 }
 
-state = {"mod": None, "name": None, "timer": None, "config": None}
+state = {"mod": None, "name": None, "timer": None, "config": None, "config_error": None}
 
 
 def _load_config():
-    """/config.json on the board (later fetched from git), else the built-in default."""
-    try:
-        with open("/config.json") as f:
-            cfg = json.load(f)
+    """/config.yml (later fetched from git), else /config.json, else the built-in default."""
+    state["config_error"] = None
+    for path in ("/config.yml", "/config.yaml", "/config.json"):
+        try:
+            if path.endswith(".json"):
+                with open(path) as f:
+                    cfg = json.load(f)
+            else:
+                import miniyaml
+                cfg = miniyaml.load(path)
+        except OSError:
+            continue                      # file not there: try the next one
+        except Exception as e:            # YamlError / ValueError: tell the user which file and line
+            print("config: %s: %s" % (path, e))
+            state["config_error"] = "%s: %s" % (path[1:], e)
+            continue
         if isinstance(cfg, dict) and cfg.get("areas"):
+            print("config: loaded", path)
             return cfg
-        print("config: /config.json has no areas, using the built-in default")
-    except (OSError, ValueError) as e:
-        print("config: using the built-in default (%s)" % e)
+        print("config: %s has no areas" % path)
+        state["config_error"] = "%s has no areas" % path[1:]
+    print("config: using the built-in default")
     return DEFAULT_CONFIG
 
 
@@ -73,6 +86,10 @@ def _cfg(entry):
     except ImportError:
         return cfg
 
+
+
+def _trunc(text, n):
+    return text if len(text) <= n else text[:n - 3] + "..."
 
 
 def _label(parent, text, dy, color=WHITE):
@@ -96,7 +113,7 @@ def _add_tab(root, text, fn):
     tab.set_style_radius(14, 0)
     tab.set_style_bg_color(ROW, 0)
     tab.set_style_border_width(0, 0)
-    tab.align(lv.ALIGN.CENTER, 0, 150)
+    tab.align(lv.ALIGN.CENTER, 0, 142)      # clear of the volume ring's edge
     lbl = lv.label(tab)
     lbl.set_text(text)
     lbl.set_style_text_color(WHITE, 0)
@@ -178,7 +195,14 @@ def run(hw):
         _stop_app(hw)
         areas = state["config"]["areas"]
         net = hw.net
-        footer = ("Wi-Fi: " + net["ssid"]) if net["ok"] else "Offline"
+        if net["ok"]:
+            footer = "Wi-Fi: " + net["ssid"]
+        elif wifi is not None and wifi.connected():
+            footer = "Wi-Fi: connected"        # it came up after the boot-time attempt gave up
+        else:
+            footer = "Offline"
+        if state["config_error"]:
+            footer = _trunc(state["config_error"], 34)     # a broken config must be visible
         _show_list(hw, "Where are you?", [a["name"] for a in areas],
                    lambda i: show_apps(areas[i]), footer=footer)
 

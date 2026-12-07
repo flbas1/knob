@@ -131,13 +131,16 @@ Everything the board runs lives in `board/` in this repo:
 | `hid.py` | `/hid.py` | USB HID media keys (used only in PC mode) |
 | `wifi.py` | `/wifi.py` | Wi-Fi scan and connect |
 | `creds.py` | `/creds.py` | Looks up secrets; replaces `"$name"` values in the config |
-| `ma.py` | `/ma.py` | Music Assistant client (worker thread, HTTP `/api`) |
+| `miniyaml.py` | `/miniyaml.py` | Small YAML reader for the config (MicroPython has none) |
+| `net.py` | `/net.py` | HTTP client and worker thread shared by the media backends |
+| `ma.py` | `/ma.py` | Music Assistant backend (HTTP `/api`) |
+| `ha.py` | `/ha.py` | Home Assistant backend (REST `/api/states`, `/api/services`) |
 | `secrets.json` (**not in git**) | `/secrets.json` | Your Wi-Fi networks. Create it from `secrets.example.json`; `deploy.sh` copies it if present. |
 | `boot.py` | `/boot.py` | At boot, starts HID if the `/as_hid` flag exists |
 | `apps/sliders_demo.py` | `/apps/sliders_demo.py` | Demo app |
 | `apps/pc_volume.py` | `/apps/pc_volume.py` | PC control app (PC mode) |
-| `apps/media.py` | `/apps/media.py` | Music Assistant app: volume ring, now playing, speaker groups |
-| `config.json` (**keep out of the public repo**) | `/config.json` | Areas and apps. Create it from `config.example.json`; without it the built-in default is used. Later this comes from the private config repo. |
+| `apps/media.py` | `/apps/media.py` | Media app: volume ring, now playing, speaker/TV switching. Backend per config entry. |
+| `config.yml` (**keep out of the public repo**) | `/config.yml` | Areas and apps, in YAML. Create it from `config.example.yml`; without it the built-in default is used. Later this comes from the private config repo. |
 
 After a reflash, wait for the port (`ls /dev/ttyACM*`), then from the repo root:
 
@@ -198,6 +201,8 @@ Each of these cost real time to find. If you simplify any of them the screen bre
 8. **Knob read with pin interrupts, not polling.** Sampling from a timer loses fast clicks (pulses shorter than the sampling interval). `main.py` counts pulses in hard IRQs on both edges and ignores pulses shorter than `MIN_PULSE_US` (3 ms), which are blips on GPIO8 when GPIO7 releases. Lower it if fast turns lose clicks; raise it for ghost clicks.
 9. **HID key-up must be sent on a later tick than the key-down.** Sent back to back from one callback, the key-up never reached the host, the key looked held, and the OS auto-repeated it (one click ramped the volume to max). `hid.py` queues presses and `hw.add_tick(hid.service)` sends one report per tick.
 10. **Wi-Fi connect is a state machine on the 10 ms tick** so the UI never freezes; only the scan blocks (a second or two). The ESP32-S3 is 2.4 GHz only: a 5 GHz-only network never appears.
+11. **Config is YAML, read by `miniyaml.py`.** It supports the subset the config uses and rejects the rest (duplicate keys, tabs, anchors, multi-line scalars) with a line number, which is also shown on the knob. Write `true`/`false`, not yes/no. Home Assistant and Music Assistant are different backends: Music Assistant targets use `player_id`, Home Assistant targets use `entity_id`.
+12. **Never compare `time.ticks_ms()` against 0.** `ticks_diff` is signed and wraps after about 6 days of uptime, so initialise timers with `ticks_add(ticks_ms(), -N)`.
 
 ---
 
@@ -222,6 +227,6 @@ Each of these cost real time to find. If you simplify any of them the screen bre
 
 ## 10. Not covered yet
 
-Wi-Fi connect (`wifi.py`, `secrets.json`) and the Music Assistant app are built; `tools/ma_probe.py` (run on your computer) lists your Music Assistant players and checks the API. Config download from git and the recovery wipe are still to be built. When they exist,
+Wi-Fi connect (`wifi.py`, `secrets.json`) and the Music Assistant app are built; `tools/ma_probe.py` and `tools/ha_probe.py` (run on your computer) list your Music Assistant players and Home Assistant media players and show what the knob would display. After any change to `board/`, run `python3 tests/test_board.py` on your computer (MicroPython-only parts are faked; install PyYAML to also compare the YAML reader against it). Config download from git and the recovery wipe are still to be built. When they exist,
 add here: where `secrets.json` lives and what goes in it, the two repo URLs, and how to
 re-provision a wiped board.

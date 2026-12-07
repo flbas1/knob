@@ -14,15 +14,20 @@ import network
 
 SECRETS_PATH = "/secrets.json"
 PRE_SCAN_MS = 400            # lets the "Scanning..." message reach the screen first
-CONNECT_TIMEOUT_MS = 15000
+CONNECT_TIMEOUT_MS = 25000
 
-# Statuses that mean "gave up" (only the constants this build has)
-_FAIL = tuple(
-    getattr(network, n) for n in (
-        "STAT_WRONG_PASSWORD", "STAT_NO_AP_FOUND", "STAT_ASSOC_FAIL",
-        "STAT_HANDSHAKE_TIMEOUT", "STAT_CONNECT_FAIL",
-    ) if hasattr(network, n)
-)
+# No status code is final. While the ESP32 retries a failed connection by itself it keeps
+# reporting the last failure reason (even "wrong password", 202) and may connect a moment
+# later with the same credentials. So success is isconnected() and failure is the timeout.
+STAT_WRONG_PASSWORD = getattr(network, "STAT_WRONG_PASSWORD", 202)
+
+
+def connected():
+    """True when the radio is connected and has an IP."""
+    try:
+        return network.WLAN(network.STA_IF).isconnected()
+    except Exception:
+        return False
 
 
 def load_networks(path=SECRETS_PATH):
@@ -58,6 +63,8 @@ class Connector:
         self.done = False
         self.ok = False
         self._t = 0
+        self._attempts = 0
+        self._last_status = None
 
     def _say(self, text):
         print("wifi:", text)
@@ -103,6 +110,12 @@ class Connector:
         self.candidates = sorted(best, key=lambda s: best[s], reverse=True)
         if not self.candidates:
             self._finish(False, "No known network in range")
+        elif self.wlan.isconnected():
+            # already connected (for example after a restart): keep it, don't reconnect
+            self.ssid = self.candidates[0]
+            self.ip = self.wlan.ifconfig()[0]
+            print("wifi: already connected, ip", self.ip)
+            self._finish(True, "Connected: " + self.ssid)
         else:
             self._try_next()
 
@@ -114,10 +127,13 @@ class Connector:
                 password = n.get("password", "")
         self.ssid = ssid
         self._say("Connecting to " + ssid)
-        try:
-            self.wlan.disconnect()
-        except OSError:
-            pass
+        if self._attempts or self.wlan.isconnected():
+            try:
+                self.wlan.disconnect()
+            except OSError:
+                pass
+        self._attempts += 1
+        self._last_status = None
         self.wlan.connect(ssid, password)
         self._t = time.ticks_ms()
         self.state = "connecting"
@@ -128,10 +144,13 @@ class Connector:
             print("wifi: ip", self.ip)
             self._finish(True, "Connected: " + self.ssid)
             return
-        failed = self.wlan.status() in _FAIL
-        if failed or time.ticks_diff(now, self._t) >= CONNECT_TIMEOUT_MS:
+        self._last_status = self.wlan.status()
+        if time.ticks_diff(now, self._t) >= CONNECT_TIMEOUT_MS:
+            print("wifi: gave up on", self.ssid, "status", self._last_status)
             if self.candidates:
                 self._try_next()
+            elif self._last_status == STAT_WRONG_PASSWORD:
+                self._finish(False, "Wrong password? " + self.ssid)
             else:
                 self._finish(False, "Could not connect to " + self.ssid)
 

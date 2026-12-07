@@ -16,7 +16,10 @@ $MP fs cp _st77916_init.py :_st77916_init.py
 $MP fs cp hid.py :hid.py
 $MP fs cp wifi.py :wifi.py
 $MP fs cp creds.py :creds.py
+$MP fs cp miniyaml.py :miniyaml.py
+$MP fs cp net.py :net.py
 $MP fs cp ma.py :ma.py
+$MP fs cp ha.py :ha.py
 $MP fs cp myBoot.py :myBoot.py
 $MP fs cp apps/sliders_demo.py :apps/sliders_demo.py
 $MP fs cp apps/pc_volume.py :apps/pc_volume.py
@@ -26,10 +29,12 @@ if [ -f secrets.json ]; then
 else
   echo "note: no board/secrets.json - Wi-Fi will be skipped (copy secrets.example.json to secrets.json and edit it)"
 fi
-if [ -f config.json ]; then
+if [ -f config.yml ]; then
+  $MP fs cp config.yml :config.yml
+elif [ -f config.json ]; then
   $MP fs cp config.json :config.json
 else
-  echo "note: no board/config.json - using the built-in default config (copy config.example.json to config.json and edit it)"
+  echo "note: no board/config.yml - using the built-in default config (copy config.example.yml to config.yml and edit it)"
 fi
 $MP fs cp main.py :main.py
 $MP fs cp boot.py :boot.py
