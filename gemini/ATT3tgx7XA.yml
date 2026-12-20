@@ -1,0 +1,50 @@
+# Knob config. Indentation is spaces only (no tabs). Values like $ma_token are replaced
+# from /secrets.json when an app starts, so secrets never live in this file.
+#
+# Music Assistant targets use player_id (list them with tools/ma_probe.py).
+# Home Assistant targets use entity_id (list them with tools/ha_probe.py).
+areas:
+  My Office:
+    - entity_id: light.officelight
+      type: light
+      provider: HA
+      capabilities:
+        power: true
+        brightness: true
+        color: true
+
+    - entity_id: group.desk_lamp
+      type: light
+      provider: HA
+      capabilities:
+        power: false
+        brightness: false
+        color: false
+
+    - entity_id: sensor.garagerefrigeratortemp
+      type: climate
+      provider: HA
+      name: Garage Fridge Temp
+
+
+  Bedroom:
+    entity_id: light.officelight
+    type: light
+    provider: HA
+    capabilities:
+      power: true
+      brightness: true
+      color: true
+
+  Reilly:
+    entity_id: light.reillys_room
+    type: light
+    provider: HA
+    capabilities:
+      power: true
+      brightness: true
+      color: true
+      
+apps:
+  - label: Reboot as HID
+    action: reboot_hid

@@ -1,3 +1,4 @@
 build.log
 secrets.json
 *.bin
+secrets.yml

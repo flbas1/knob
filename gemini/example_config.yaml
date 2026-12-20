@@ -1,0 +1,27 @@
+# Example configuration for Knob entity-provider binding
+# Shows how to decouple entity definitions from provider implementations
+
+entities:
+  # Example 1: An Officelight entity controlled by Tuya provider
+  - name: "officelight"
+    type: "light"
+    provider: "TuyaProvider"
+    config:
+      ip_address: "192.168.1.100"
+      token: "your_tuya_token_here"
+
+  # Example 2: StairsLight entity controlled by Hue provider
+  - name: "stairslight"
+    type: "light"
+    provider: "HueProvider"
+    config:
+      bridge_ip: "192.168.1.50"
+      username: "hue_username"
+
+  # Example 3: DoorbellSwitch controlled by Tuya provider
+  - name: "front_doorbell"
+    type: "switch"
+    provider: "TuyaProvider"
+    config:
+      ip_address: "192.168.1.101"
+      token: "your_tuya_token_here"
