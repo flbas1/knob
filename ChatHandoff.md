@@ -60,3 +60,12 @@ The Mac HID failure. When it comes back to the top of the list, the checks are: 
 Later ideas: the Tesla app over BLE (the S3XY Commander protocol hasn't been researched), freezing the code into the firmware (the A/B idea), and a public README note that it describes the earlier design.
 
 How we work: give complete files, not fragments. Never paste secrets or tokens into chat. After any crash, replug the board. Keep working copies in board/.
+
+---
+
+Update (2026-12-18): `gemini/` plugin-factory app layer
+
+- `gemini/` implements a dual-target (PC + MicroPython) plugin architecture (`KnobFactory`, `entities/`, `providers/`, `gui/` including `LightGui`, with `HA`, `WLED`, and `Tasmota` providers and a non-blocking coalescing sender thread).
+- `gemini/myBoot.py` plugs into `board/main.py`'s `Hw` contract and `board/wifi.py`.
+- `gemini/deploy.sh` deploys the proven `board/` hardware shell (`_st77916_init.py`, `wifi.py`, `main.py`, `boot.py`) together with `gemini/` via `mpremote`.
+- PC tests (`gemini/test_factory.py`, `gemini/test_lightgui.py`) pass; hardware deployment via `./gemini/deploy.sh` is ready to run. See `gemini/NOTES.md` and `gemini/PROJECT_STATUS.md` for details.
